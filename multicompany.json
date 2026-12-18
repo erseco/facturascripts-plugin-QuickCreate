@@ -1,0 +1,18 @@
+{
+    "version": 1,
+    "controllers": {
+        "QuickCreateAction": "company"
+    },
+    "actions": {
+        "QuickCreateAction": [
+            "get-product-options",
+            "create-product",
+            "get-exercise-info",
+            "search-cuentas",
+            "search-subcuenta",
+            "get-next-subcuenta-code",
+            "create-subcuenta",
+            "create-account"
+        ]
+    }
+}

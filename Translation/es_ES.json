@@ -1,4 +1,6 @@
 {
+    "quick-create-invalid-stock": "Para registrar existencias, elige un almacén activo y un producto con control de stock.",
+    "quick-create-invalid-supplier": "El proveedor seleccionado no está disponible. Actualiza la lista.",
     "account-already-exists": "La subcuenta ya existe",
     "barcode": "Código de barras",
     "accounting-section": "Contabilidad (opcional)",

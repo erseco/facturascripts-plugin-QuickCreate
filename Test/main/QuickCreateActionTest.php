@@ -749,9 +749,9 @@ class QuickCreateActionTest extends TestCase
             'getProductOptions should return proveedores array'
         );
         $this->assertStringContainsString(
-            'new Proveedor()',
+            'CodeModel::all(Proveedor::tableName()',
             $controllerFile,
-            'getProductOptions should use Proveedor model'
+            'Suppliers must use the dynamic selector for the Proveedor table'
         );
     }
 
@@ -926,9 +926,9 @@ class QuickCreateActionTest extends TestCase
 
         // Should check if codejercicio was provided and validate it
         $this->assertStringContainsString(
-            '!empty($codejercicio)',
+            '$this->openExercise($targetCodejercicio)',
             $controllerFile,
-            'createSubcuenta should check if codejercicio is not empty'
+            'Subaccounts require a validated open fiscal year'
         );
 
         // Should load Ejercicio to validate

@@ -432,7 +432,7 @@
                     return;
                 }
 
-                fetch(`${window.location.pathname.replace(/\/[^/]*$/, '/QuickCreateAction')}?action=get-product-options`)
+                fetch(this.getApiUrl('get-product-options'))
                     .then(response => response.json())
                     .then(data => {
                         if (data.ok) {
@@ -849,7 +849,7 @@
         searchSubcuenta: function (query, dropdown, input) {
             const self = this;
 
-            fetch(`${this.getApiUrl()}?action=search-subcuenta&query=${encodeURIComponent(query)}`)
+            fetch(this.getApiUrl('search-subcuenta', { query }))
                 .then(response => response.json())
                 .then(data => {
                     if (!data.ok) {
@@ -947,34 +947,12 @@
                 descInput.value = '';
             }
 
-            // Get document's codejercicio if available (from invoice/order context)
             const codejercicioInput = document.getElementById('subcuentaCodejercicio');
-            if (codejercicioInput) {
-                // Look for document's exercise field
-                // In FacturaScripts documents:
-                // - Can be an <input> in some document types (e.g., locked/readonly)
-                // - Can be a <select> dropdown in others (e.g., when editable)
-                // We check both cases; querySelector returns the first match
-                const docExerciseInput = document.querySelector('input[name="codejercicio"], select[name="codejercicio"]');
-                if (docExerciseInput?.value) {
-                    // Use document's exercise (from invoice/order being edited)
-                    // This is the primary source and should always be used when available
-                    codejercicioInput.value = docExerciseInput.value;
-                } else if (this.exerciseInfo?.codejercicio) {
-                    // Fallback to stored exercise info (populated during searchSubcuenta)
-                    // This happens when creating from EditAsiento context
-                    codejercicioInput.value = this.exerciseInfo.codejercicio;
-                } else {
-                    // No exercise context available - leave empty
-                    // Backend will use parent cuenta's exercise as last resort
-                    // This is an edge case but valid for standalone subaccount creation
-                    codejercicioInput.value = '';
-                }
-            }
+            codejercicioInput.value = this.documentExercise() || this.exerciseInfo?.codejercicio || '';
 
             this.updateAccountLocationInfo(
                 'quickCreateSubcuentaLocationInfo',
-                codejercicioInput ? codejercicioInput.value : ''
+                codejercicioInput.value
             );
 
             // Load cuentas based on prefix (this may trigger onCuentaPadreChange)
@@ -1078,7 +1056,7 @@
                 targetPrefix = searchPrefix;
             }
 
-            fetch(`${this.getApiUrl()}?action=search-cuentas&query=${encodeURIComponent(searchPrefix)}`)
+            fetch(this.getApiUrl('search-cuentas', { query: searchPrefix }))
                 .then(response => response.json())
                 .then(data => {
                     if (!data.ok) return;
@@ -1129,18 +1107,8 @@
                 return;
             }
 
-            // Get the target codejercicio to ensure we generate code for the correct exercise
-            const codejercicioInput = document.getElementById('subcuentaCodejercicio');
-            const codejercicio = codejercicioInput ? codejercicioInput.value : '';
-
-            // Build URL with optional codejercicio parameter
-            let url = `${this.getApiUrl()}?action=get-next-subcuenta-code&idcuenta=${encodeURIComponent(idcuenta)}`;
-            if (codejercicio) {
-                url += `&codejercicio=${encodeURIComponent(codejercicio)}`;
-            }
-
-            // Otherwise fetch the next available code
-            fetch(url)
+            const codejercicio = document.getElementById('subcuentaCodejercicio').value;
+            fetch(this.getApiUrl('get-next-subcuenta-code', { idcuenta, codejercicio }))
                 .then(response => response.json())
                 .then(data => {
                     if (data.ok && data.data.codsubcuenta) {
@@ -1182,7 +1150,7 @@
                 formData.append('codejercicio', codejercicio);
             }
 
-            fetch(`${this.getApiUrl()}?action=create-subcuenta`, {
+            fetch(this.getApiUrl('create-subcuenta'), {
                 method: 'POST',
                 body: formData
             })
@@ -1216,7 +1184,24 @@
                 });
         },
 
-        getApiUrl: () => window.location.pathname.replace(/\/[^/]*$/, '/QuickCreateAction'),
+        // Ignore QuickCreate's own hidden inputs when reading the original document.
+        documentExercise: () => document.querySelector(
+            '[name="codejercicio"]:not(#subcuentaCodejercicio):not(#quickCreateAccountExercise)'
+        )?.value,
+
+        getApiUrl: function (action, params = {}) {
+            const query = new URLSearchParams({ action, ...params });
+            const company = document.querySelector('[name="multicompany_form_company"]')?.value || this.productOptions?.idempresa;
+            if (company) query.set('idempresa', company);
+
+            if (action.startsWith('search-')) {
+                const exercise = this.documentExercise() || this.exerciseInfo?.codejercicio;
+                if (exercise) query.set('codejercicio', exercise);
+            }
+
+            const endpoint = window.location.pathname.replace(/\/[^/]*$/, '/QuickCreateAction');
+            return `${endpoint}?${query}`;
+        },
 
         escapeHtml: (text) => {
             if (!text) return '';
@@ -1375,11 +1360,8 @@
         openAccountModal: function (targetInput) {
             this.currentTargetField = targetInput;
 
-            // Get exercise code from form
-            const exerciseInput = document.querySelector('input[name="codejercicio"], select[name="codejercicio"]');
-            if (exerciseInput) {
-                document.getElementById('quickCreateAccountExercise').value = exerciseInput.value;
-            }
+            document.getElementById('quickCreateAccountExercise').value =
+                this.documentExercise() || this.exerciseInfo?.codejercicio || '';
 
             this.updateAccountLocationInfo(
                 'quickCreateAccountLocationInfo',
@@ -1419,7 +1401,7 @@
             submitBtn.disabled = true;
             submitBtn.innerHTML = `<i class="fas fa-spinner fa-spin me-1"></i>${this.trans('saving')}`;
 
-            fetch(`${window.location.pathname.replace(/\/[^/]*$/, '/QuickCreateAction')}?action=create-product`, {
+            fetch(this.getApiUrl('create-product'), {
                 method: 'POST',
                 body: formData
             })
@@ -1467,7 +1449,7 @@
             submitBtn.disabled = true;
             submitBtn.innerHTML = `<i class="fas fa-spinner fa-spin me-1"></i>${this.trans('saving')}`;
 
-            fetch(`${window.location.pathname.replace(/\/[^/]*$/, '/QuickCreateAction')}?action=create-account`, {
+            fetch(this.getApiUrl('create-account'), {
                 method: 'POST',
                 body: formData
             })
@@ -1749,7 +1731,7 @@
             // Strip trailing dots from query (629. -> 629)
             const cleanQuery = query.replace(/\.+$/, '');
 
-            fetch(`${this.getApiUrl()}?action=search-subcuenta&query=${encodeURIComponent(cleanQuery)}`)
+            fetch(this.getApiUrl('search-subcuenta', { query: cleanQuery }))
                 .then(response => response.json())
                 .then(data => {
                     if (!data.ok) {
