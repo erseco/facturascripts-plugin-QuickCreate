@@ -12,6 +12,7 @@
 /tests/                 export-ignore
 
 # Documentation and examples
+/blueprint.json         export-ignore
 /CLAUDE.md              export-ignore
 /examples/              export-ignore
 /QUICKSTART.md          export-ignore
