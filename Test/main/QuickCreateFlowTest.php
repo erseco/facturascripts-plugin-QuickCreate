@@ -119,12 +119,7 @@ final class QuickCreateFlowTest extends TestCase
         $supplier->cifnif = substr(uniqid(), -9);
         self::assertTrue($supplier->save(), json_encode(Tools::log()->read('', ['warning', 'error'])));
         $this->cleanup[] = $supplier;
-        $tax = new Impuesto();
-        $tax->codimpuesto = 'Q' . substr(uniqid(), -6);
-        $tax->descripcion = 'Quick coverage';
-        $tax->iva = 0;
-        self::assertTrue($tax->save());
-        $this->cleanup[] = $tax;
+        $tax = $this->tax();
         $reference = uniqid('QC-');
         $result = $this->call('create-product', [
             'referencia' => $reference, 'descripcion' => 'Created through API', 'precio' => '12.5',
@@ -164,12 +159,7 @@ final class QuickCreateFlowTest extends TestCase
     {
         $warehouses = Almacen::all();
         self::assertNotEmpty($warehouses);
-        $tax = new Impuesto();
-        $tax->codimpuesto = 'Q' . substr(uniqid(), -6);
-        $tax->descripcion = 'Stock fixture tax';
-        $tax->iva = 0;
-        self::assertTrue($tax->save());
-        $this->cleanup[] = $tax;
+        $tax = $this->tax();
         foreach ([0, 5] as $cost) {
             $result = $this->call('create-product', [
                 'referencia' => uniqid('QCS-'), 'descripcion' => 'Stock fixture', 'precio' => '15',
@@ -210,6 +200,18 @@ final class QuickCreateFlowTest extends TestCase
         }
     }
 
+    public function testInvalidBarcodeRollsBackProductAndAutoCreatedVariant(): void
+    {
+        $ref = uniqid('QC-');
+        $result = $this->call('create-product', [
+            'referencia' => $ref, 'descripcion' => 'Invalid barcode',
+            'codimpuesto' => $this->tax()->codimpuesto, 'codbarras' => str_repeat('1', 21),
+        ], 500);
+        self::assertFalse($result['ok']);
+        self::assertSame(0, Producto::count([Where::eq('referencia', $ref)]));
+        self::assertSame(0, Variante::count([Where::eq('referencia', $ref)]));
+    }
+
     public function testRefusedStockRollsBackProductVariantAndSupplier(): void
     {
         $ref = uniqid('QC-');
@@ -220,23 +222,34 @@ final class QuickCreateFlowTest extends TestCase
         $this->cleanup[] = $supplier;
 
         // A stock extension rejects only this fixture, after the other inserts.
-        Stock::addExtension(new class ($ref) {
-            public function __construct(private string $reference)
+        $guard = new class ($ref) {
+            public bool $sawSupplier = false;
+
+            public function __construct(public string $reference)
             {
             }
 
             public function saveBefore(): \Closure
             {
-                $reference = $this->reference;
-                return fn () => $this->referencia !== $reference;
+                $guard = $this;
+                return function () use ($guard): bool {
+                    if ($this->referencia !== $guard->reference) {
+                        return true;
+                    }
+                    $guard->sawSupplier = 1 === ProductoProveedor::count([Where::eq('referencia', $this->referencia)]);
+                    return false;
+                };
             }
-        });
+        };
+        Stock::addExtension($guard);
         $result = $this->call('create-product', [
             'referencia' => $ref, 'descripcion' => 'Rollback', 'precio' => '6',
+            'codimpuesto' => $this->tax()->codimpuesto,
             'stock' => '2', 'codalmacen' => Almacen::all()[0]->codalmacen,
             'codproveedor' => $supplier->codproveedor, 'preciocompra' => '4',
         ], 500);
         self::assertFalse($result['ok']);
+        self::assertTrue($guard->sawSupplier, 'The supplier link must exist when stock is refused');
         foreach ([Producto::class, Variante::class, ProductoProveedor::class, Stock::class] as $class) {
             self::assertSame(0, $class::count([Where::eq('referencia', $ref)]), $class);
         }
@@ -364,6 +377,17 @@ final class QuickCreateFlowTest extends TestCase
         ) {
             self::assertFalse($this->call($action, $data, $status)['ok']);
         }
+    }
+
+    private function tax(): Impuesto
+    {
+        $tax = new Impuesto();
+        $tax->codimpuesto = 'Q' . substr(uniqid(), -6);
+        $tax->descripcion = 'Quick coverage';
+        $tax->iva = 0;
+        self::assertTrue($tax->save());
+        $this->cleanup[] = $tax;
+        return $tax;
     }
 
     private function account(): array
