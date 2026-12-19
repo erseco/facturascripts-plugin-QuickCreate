@@ -22,9 +22,11 @@ namespace FacturaScripts\Plugins\QuickCreate\Controller;
 
 use FacturaScripts\Core\Base\Controller;
 use FacturaScripts\Core\Lib\RegimenIVA;
+use FacturaScripts\Core\Plugins;
 use FacturaScripts\Core\Tools;
 use FacturaScripts\Core\Where;
 use FacturaScripts\Dinamic\Model\Almacen;
+use FacturaScripts\Dinamic\Model\CodeModel;
 use FacturaScripts\Dinamic\Model\Cuenta;
 use FacturaScripts\Dinamic\Model\Ejercicio;
 use FacturaScripts\Dinamic\Model\Fabricante;
@@ -44,6 +46,51 @@ class QuickCreateAction extends Controller
         return $this->request->request->has($key)
             ? $this->request->input($key, $default)
             : $this->request->query($key, $default);
+    }
+
+    private function reject(int $status, string $message, array $params = []): void
+    {
+        $this->response->setHttpCode($status);
+        $this->response->setContent(json_encode([
+            'ok' => false,
+            'message' => Tools::lang()->trans($message, $params),
+        ]));
+    }
+
+    private function companyId(): ?int
+    {
+        return Plugins::isEnabled('MultiCompany') ? (int) $this->user->idempresa : null;
+    }
+
+    private function openExercise(string $code = ''): ?Ejercicio
+    {
+        $company = $this->companyId();
+        $exercise = new Ejercicio();
+        if ('' === $code && null !== $company) {
+            $exercise->idempresa = $company;
+            return $exercise->loadFromDate(Tools::date(), true, false) ? $exercise : null;
+        }
+
+        $where = [Where::eq('estado', Ejercicio::EXERCISE_STATUS_OPEN)];
+        if ('' !== $code) {
+            $where[] = Where::eq('codejercicio', $code);
+        }
+        if (null !== $company) {
+            $where[] = Where::eq('idempresa', $company);
+        }
+
+        return $exercise->loadWhere($where) ? $exercise : null;
+    }
+
+    private function warehouseConditions(): array
+    {
+        $where = [Where::eq('activo', true)];
+        $company = $this->companyId();
+        if (null !== $company) {
+            $where[] = Where::eq('idempresa', $company);
+        }
+
+        return $where;
     }
 
     public function getPageData(): array
@@ -66,6 +113,12 @@ class QuickCreateAction extends Controller
         $this->response->headers->set('Content-Type', 'application/json');
 
         $action = $this->requestValue('action', '');
+
+        $company = $this->companyId();
+        if (null !== $company && ($company <= 0 || (int) $this->requestValue('idempresa', $company) !== $company)) {
+            $this->reject(403, 'permission-denied');
+            return;
+        }
 
         switch ($action) {
             case 'create-product':
@@ -101,23 +154,14 @@ class QuickCreateAction extends Controller
                 break;
 
             default:
-                $this->response->setHttpCode(400);
-                $this->response->setContent(json_encode([
-                    'ok' => false,
-                    'message' => Tools::lang()->trans('invalid-action'),
-                ]));
+                $this->reject(400, 'invalid-action');
         }
     }
 
     protected function createProduct(): void
     {
-        // Check permission
-        if (false === $this->user->can('EditProducto')) {
-            $this->response->setHttpCode(403);
-            $this->response->setContent(json_encode([
-                'ok' => false,
-                'message' => Tools::lang()->trans('permission-denied'),
-            ]));
+        if (!$this->user->can('EditProducto', 'update')) {
+            $this->reject(403, 'permission-denied');
             return;
         }
 
@@ -133,26 +177,17 @@ class QuickCreateAction extends Controller
         $nostock = $this->requestValue('nostock', '') === 'TRUE';
         $ventasinstock = $this->requestValue('ventasinstock', '') === 'TRUE';
         $publico = $this->requestValue('publico', '') === 'TRUE';
-        $codbarras = $this->requestValue('codbarras', '');
 
         // Validate required fields
         if (empty($referencia)) {
-            $this->response->setHttpCode(400);
-            $this->response->setContent(json_encode([
-                'ok' => false,
-                'message' => Tools::lang()->trans('reference-required'),
-            ]));
+            $this->reject(400, 'reference-required');
             return;
         }
 
         // Check if product already exists
         $variante = new Variante();
         if ($variante->loadWhere([new Where('referencia', $referencia)])) {
-            $this->response->setHttpCode(400);
-            $this->response->setContent(json_encode([
-                'ok' => false,
-                'message' => Tools::lang()->trans('reference-already-exists'),
-            ]));
+            $this->reject(400, 'reference-already-exists');
             return;
         }
 
@@ -190,65 +225,58 @@ class QuickCreateAction extends Controller
             $producto->publico = true;
         }
 
-        if (false === $producto->save()) {
-            $this->response->setHttpCode(500);
-            $this->response->setContent(json_encode([
-                'ok' => false,
-                'message' => Tools::lang()->trans('product-creation-error'),
-            ]));
+        $codproveedor = $this->requestValue('codproveedor', '');
+        if ('' !== $codproveedor) {
+            $supplier = (new CodeModel())->get(Proveedor::tableName(), 'codproveedor', $codproveedor, 'nombre');
+            if ((string) $supplier->code !== $codproveedor) {
+                $this->reject(400, 'quick-create-invalid-supplier');
+                return;
+            }
+        }
+
+        $stockQty = (float) $this->requestValue('stock', 0);
+        $codalmacen = $this->requestValue('codalmacen', '');
+        if ($stockQty > 0) {
+            $where = $this->warehouseConditions();
+            $where[] = Where::eq('codalmacen', $codalmacen);
+            if ($nostock || '' === $codalmacen || !Almacen::count($where)) {
+                $this->reject(400, 'quick-create-invalid-stock');
+                return;
+            }
+        }
+
+        $db = $this->db();
+        $own = !$db->inTransaction();
+        if ($own && !$db->beginTransaction()) {
+            $this->reject(500, 'product-creation-error');
             return;
         }
 
-        $variante = new Variante();
-        $variante->loadWhere([new Where('idproducto', $producto->idproducto)]);
-        $variante->codbarras = $codbarras;
-
-        // Update variante with precio, coste and margen
-        $codproveedor = $this->requestValue('codproveedor', '');
-        $preciocompra = (float) $this->requestValue('preciocompra', 0);
-        $dtopor = (float) $this->requestValue('dtopor', 0);
-        $margen = (float) $this->requestValue('margen', 0);
-
-        // Set coste (net purchase price after discount)
-        if ($preciocompra > 0) {
-            $variante->coste = $preciocompra * (1 - $dtopor / 100);
-
-            // If margen > 0 and we have coste, let Variante::save() calculate precio
-            // Otherwise, set precio directly
-            if ($margen > 0) {
-                $variante->margen = $margen;
-                // precio will be calculated by Variante::save() as: coste * (100 + margen) / 100
-            } else {
-                $variante->precio = $precio;
+        try {
+            if (!$producto->save() || !$this->saveVariant($producto, $variante, $codproveedor)) {
+                $this->reject(500, 'product-creation-error');
+                return;
             }
-        } else {
-            // No purchase price, just set the sale price directly
-            $variante->precio = $precio;
-        }
-        $variante->save();
+            if ($stockQty > 0) {
+                $stock = new Stock();
+                $stock->referencia = $variante->referencia;
+                $stock->idproducto = $producto->idproducto;
+                $stock->codalmacen = $codalmacen;
+                $stock->cantidad = $stockQty;
+                if (!$stock->save()) {
+                    $this->reject(500, 'product-creation-error');
+                    return;
+                }
+            }
 
-        // Create ProductoProveedor if supplier and purchase price are provided
-        if (!empty($codproveedor) && $preciocompra > 0) {
-            $prodProv = new ProductoProveedor();
-            $prodProv->referencia = $variante->referencia;
-            $prodProv->codproveedor = $codproveedor;
-            $prodProv->precio = $preciocompra;
-            $prodProv->dtopor = $dtopor;
-            // neto is calculated automatically in test()
-            $prodProv->save();
-        }
-
-        // Create Stock if quantity and warehouse are provided
-        $stockQty = (float) $this->requestValue('stock', 0);
-        $codalmacen = $this->requestValue('codalmacen', '');
-
-        if ($stockQty > 0 && !empty($codalmacen)) {
-            $stock = new Stock();
-            $stock->referencia = $variante->referencia;
-            $stock->idproducto = $producto->idproducto;
-            $stock->codalmacen = $codalmacen;
-            $stock->cantidad = $stockQty;
-            $stock->save();
+            if ($own && !$db->commit()) {
+                $this->reject(500, 'product-creation-error');
+                return;
+            }
+        } finally {
+            if ($own && $db->inTransaction()) {
+                $db->rollback();
+            }
         }
 
         $this->response->setContent(json_encode([
@@ -263,15 +291,45 @@ class QuickCreateAction extends Controller
         ]));
     }
 
+    private function saveVariant(Producto $producto, Variante $variante, string $codproveedor): bool
+    {
+        if (!$variante->loadWhere([Where::eq('idproducto', $producto->idproducto)])) {
+            return false;
+        }
+
+        $variante->codbarras = $this->requestValue('codbarras', '');
+        $preciocompra = (float) $this->requestValue('preciocompra', 0);
+        $dtopor = (float) $this->requestValue('dtopor', 0);
+        $margen = (float) $this->requestValue('margen', 0);
+
+        if ($preciocompra > 0) {
+            $variante->coste = $preciocompra * (1 - $dtopor / 100);
+        }
+        if ($preciocompra > 0 && $margen > 0) {
+            $variante->margen = $margen;
+        } else {
+            $variante->precio = $producto->precio;
+        }
+        if (!$variante->save()) {
+            return false;
+        }
+
+        if ('' === $codproveedor || $preciocompra <= 0) {
+            return true;
+        }
+
+        $prodProv = new ProductoProveedor();
+        $prodProv->referencia = $variante->referencia;
+        $prodProv->codproveedor = $codproveedor;
+        $prodProv->precio = $preciocompra;
+        $prodProv->dtopor = $dtopor;
+        return $prodProv->save();
+    }
+
     protected function createAccount(): void
     {
-        // Check permission
-        if (false === $this->user->can('EditCuenta')) {
-            $this->response->setHttpCode(403);
-            $this->response->setContent(json_encode([
-                'ok' => false,
-                'message' => Tools::lang()->trans('permission-denied'),
-            ]));
+        if (!$this->user->can('EditCuenta') || !$this->user->can('EditSubcuenta', 'update')) {
+            $this->reject(403, 'permission-denied');
             return;
         }
 
@@ -281,35 +339,19 @@ class QuickCreateAction extends Controller
 
         // Validate required fields
         if (empty($codsubcuenta) || empty($codejercicio)) {
-            $this->response->setHttpCode(400);
-            $this->response->setContent(json_encode([
-                'ok' => false,
-                'message' => Tools::lang()->trans('account-code-required'),
-            ]));
+            $this->reject(400, 'account-code-required');
             return;
         }
 
-        // Load ejercicio to get required code length
-        $ejercicio = new Ejercicio();
-        if (false === $ejercicio->load($codejercicio)) {
-            $this->response->setHttpCode(400);
-            $this->response->setContent(json_encode([
-                'ok' => false,
-                'message' => Tools::lang()->trans('exercise-not-found'),
-            ]));
+        $ejercicio = $this->openExercise($codejercicio);
+        if (null === $ejercicio) {
+            $this->reject(400, 'exercise-not-found');
             return;
         }
 
         // Validate code length
         if (strlen($codsubcuenta) !== $ejercicio->longsubcuenta) {
-            $this->response->setHttpCode(400);
-            $this->response->setContent(json_encode([
-                'ok' => false,
-                'message' => Tools::lang()->trans(
-                    'account-code-wrong-length',
-                    ['%length%' => $ejercicio->longsubcuenta]
-                ),
-            ]));
+            $this->reject(400, 'account-code-wrong-length', ['%length%' => $ejercicio->longsubcuenta]);
             return;
         }
 
@@ -321,11 +363,7 @@ class QuickCreateAction extends Controller
             new Where('codejercicio', $codejercicio),
             ])
         ) {
-            $this->response->setHttpCode(400);
-            $this->response->setContent(json_encode([
-                'ok' => false,
-                'message' => Tools::lang()->trans('account-already-exists'),
-            ]));
+            $this->reject(400, 'account-already-exists');
             return;
         }
 
@@ -349,11 +387,7 @@ class QuickCreateAction extends Controller
         }
 
         if (false === $parentFound) {
-            $this->response->setHttpCode(400);
-            $this->response->setContent(json_encode([
-                'ok' => false,
-                'message' => Tools::lang()->trans('parent-account-not-found'),
-            ]));
+            $this->reject(400, 'parent-account-not-found');
             return;
         }
 
@@ -366,11 +400,7 @@ class QuickCreateAction extends Controller
         $subcuenta->idcuenta = $cuenta->idcuenta;
 
         if (false === $subcuenta->save()) {
-            $this->response->setHttpCode(500);
-            $this->response->setContent(json_encode([
-                'ok' => false,
-                'message' => Tools::lang()->trans('account-creation-error'),
-            ]));
+            $this->reject(500, 'account-creation-error');
             return;
         }
 
@@ -388,13 +418,8 @@ class QuickCreateAction extends Controller
 
     protected function getProductOptions(): void
     {
-        // Check permission
         if (false === $this->user->can('EditProducto')) {
-            $this->response->setHttpCode(403);
-            $this->response->setContent(json_encode([
-                'ok' => false,
-                'message' => Tools::lang()->trans('permission-denied'),
-            ]));
+            $this->reject(403, 'permission-denied');
             return;
         }
 
@@ -439,20 +464,15 @@ class QuickCreateAction extends Controller
         }
 
         // Get suppliers
-        $proveedorModel = new Proveedor();
         $proveedores = [];
-        foreach ($proveedorModel->all([], ['nombre' => 'ASC'], 0, 500) as $prov) {
-            $proveedores[] = [
-                'value' => $prov->codproveedor,
-                'label' => $prov->nombre,
-            ];
+        foreach (CodeModel::all(Proveedor::tableName(), 'codproveedor', 'nombre', false) as $prov) {
+            $proveedores[] = ['value' => $prov->code, 'label' => $prov->description];
         }
 
-        // Get warehouses
         $almacenModel = new Almacen();
         $almacenes = [];
         $defaultAlmacen = $this->user->codalmacen ?? '';
-        foreach ($almacenModel->all([], ['nombre' => 'ASC'], 0, 50) as $alm) {
+        foreach ($almacenModel->all($this->warehouseConditions(), ['nombre' => 'ASC'], 0, 0) as $alm) {
             $almacenes[] = [
                 'value' => $alm->codalmacen,
                 'label' => $alm->nombre,
@@ -463,6 +483,7 @@ class QuickCreateAction extends Controller
         $this->response->setContent(json_encode([
             'ok' => true,
             'data' => [
+                'idempresa' => $this->companyId(),
                 'familias' => $familias,
                 'fabricantes' => $fabricantes,
                 'impuestos' => $impuestos,
@@ -476,13 +497,8 @@ class QuickCreateAction extends Controller
 
     protected function searchSubcuenta(): void
     {
-        // Check permission
-        if (false === $this->user->can('EditProducto')) {
-            $this->response->setHttpCode(403);
-            $this->response->setContent(json_encode([
-                'ok' => false,
-                'message' => Tools::lang()->trans('permission-denied'),
-            ]));
+        if (!$this->user->can('EditSubcuenta')) {
+            $this->reject(403, 'permission-denied');
             return;
         }
 
@@ -495,10 +511,8 @@ class QuickCreateAction extends Controller
             return;
         }
 
-        // Get current exercise
-        $ejercicio = new Ejercicio();
-        $ejercicio->loadWhere([new Where('estado', 'ABIERTO')]);
-        if (empty($ejercicio->codejercicio)) {
+        $ejercicio = $this->openExercise(trim($this->requestValue('codejercicio', '')));
+        if (null === $ejercicio) {
             $this->response->setContent(json_encode([
                 'ok' => true,
                 'data' => [],
@@ -664,26 +678,14 @@ class QuickCreateAction extends Controller
 
     protected function getExerciseInfo(): void
     {
-        // Check permission
-        if (false === $this->user->can('EditProducto')) {
-            $this->response->setHttpCode(403);
-            $this->response->setContent(json_encode([
-                'ok' => false,
-                'message' => Tools::lang()->trans('permission-denied'),
-            ]));
+        if (!$this->user->can('EditSubcuenta')) {
+            $this->reject(403, 'permission-denied');
             return;
         }
 
-        // Get current open exercise
-        $ejercicio = new Ejercicio();
-        $ejercicio->loadWhere([new Where('estado', 'ABIERTO')]);
-
-        if (empty($ejercicio->codejercicio)) {
-            $this->response->setHttpCode(404);
-            $this->response->setContent(json_encode([
-                'ok' => false,
-                'message' => Tools::lang()->trans('exercise-not-found'),
-            ]));
+        $ejercicio = $this->openExercise(trim($this->requestValue('codejercicio', '')));
+        if (null === $ejercicio) {
+            $this->reject(404, 'exercise-not-found');
             return;
         }
 
@@ -699,22 +701,15 @@ class QuickCreateAction extends Controller
 
     protected function searchCuentas(): void
     {
-        // Check permission
         if (false === $this->user->can('EditCuenta')) {
-            $this->response->setHttpCode(403);
-            $this->response->setContent(json_encode([
-                'ok' => false,
-                'message' => Tools::lang()->trans('permission-denied'),
-            ]));
+            $this->reject(403, 'permission-denied');
             return;
         }
 
         $query = trim($this->requestValue('query', ''));
 
-        // Get current exercise
-        $ejercicio = new Ejercicio();
-        $ejercicio->loadWhere([new Where('estado', 'ABIERTO')]);
-        if (empty($ejercicio->codejercicio)) {
+        $ejercicio = $this->openExercise(trim($this->requestValue('codejercicio', '')));
+        if (null === $ejercicio) {
             $this->response->setContent(json_encode([
                 'ok' => true,
                 'data' => [],
@@ -751,57 +746,65 @@ class QuickCreateAction extends Controller
         ]));
     }
 
+    /** Resolve the natural account key in the document's open fiscal year. */
+    private function targetAccount(int $idcuenta): ?Cuenta
+    {
+        $cuenta = new Cuenta();
+        if (!$cuenta->load($idcuenta)) {
+            $this->reject(404, 'parent-account-not-found');
+            return null;
+        }
+
+        $codejercicio = trim($this->requestValue('codejercicio', ''));
+        $targetCodejercicio = $codejercicio ?: $cuenta->codejercicio;
+        if (!$this->openExercise($targetCodejercicio)) {
+            $this->reject(400, 'exercise-not-found');
+            return null;
+        }
+        if ($targetCodejercicio === $cuenta->codejercicio) {
+            return $cuenta;
+        }
+
+        $company = $this->companyId();
+        if (
+            null !== $company && !Ejercicio::count([
+                Where::eq('idempresa', $company), Where::eq('codejercicio', $cuenta->codejercicio),
+            ])
+        ) {
+            $this->reject(404, 'parent-account-not-found');
+            return null;
+        }
+
+        $target = Cuenta::findWhere([
+            Where::eq('codcuenta', $cuenta->codcuenta), Where::eq('codejercicio', $targetCodejercicio),
+        ]);
+        if (null === $target) {
+            $this->reject(400, 'parent-account-not-found-in-exercise');
+        }
+
+        return $target;
+    }
+
     protected function getNextSubcuentaCode(): void
     {
-        // Check permission
         if (false === $this->user->can('EditCuenta')) {
-            $this->response->setHttpCode(403);
-            $this->response->setContent(json_encode([
-                'ok' => false,
-                'message' => Tools::lang()->trans('permission-denied'),
-            ]));
+            $this->reject(403, 'permission-denied');
             return;
         }
 
         $idcuenta = (int) $this->requestValue('idcuenta', 0);
-        $codejercicio = trim($this->requestValue('codejercicio', ''));
 
         if ($idcuenta <= 0) {
-            $this->response->setHttpCode(400);
-            $this->response->setContent(json_encode([
-                'ok' => false,
-                'message' => Tools::lang()->trans('parent-account-not-found'),
-            ]));
+            $this->reject(400, 'parent-account-not-found');
             return;
         }
 
-        $cuenta = new Cuenta();
-        if (false === $cuenta->load($idcuenta)) {
-            $this->response->setHttpCode(404);
-            $this->response->setContent(json_encode([
-                'ok' => false,
-                'message' => Tools::lang()->trans('parent-account-not-found'),
-            ]));
+        $cuenta = $this->targetAccount($idcuenta);
+        if (null === $cuenta) {
             return;
         }
+        $targetCodejercicio = $cuenta->codejercicio;
 
-        // Determine target exercise: use provided codejercicio, otherwise fall back to cuenta's exercise
-        $targetCodejercicio = $codejercicio ?: $cuenta->codejercicio;
-
-        // Validate that the target exercise exists
-        if (!empty($codejercicio)) {
-            $ejercicio = new Ejercicio();
-            if (false === $ejercicio->load($codejercicio)) {
-                $this->response->setHttpCode(400);
-                $this->response->setContent(json_encode([
-                    'ok' => false,
-                    'message' => Tools::lang()->trans('exercise-not-found'),
-                ]));
-                return;
-            }
-        }
-
-        // Generate next code for the target exercise
         $nextCode = $this->getNextFreeSubcuentaCode($cuenta->codcuenta, $targetCodejercicio);
 
         $this->response->setContent(json_encode([
@@ -817,81 +820,25 @@ class QuickCreateAction extends Controller
 
     protected function createSubcuenta(): void
     {
-        // Check permission
-        if (false === $this->user->can('EditCuenta')) {
-            $this->response->setHttpCode(403);
-            $this->response->setContent(json_encode([
-                'ok' => false,
-                'message' => Tools::lang()->trans('permission-denied'),
-            ]));
+        if (!$this->user->can('EditCuenta') || !$this->user->can('EditSubcuenta', 'update')) {
+            $this->reject(403, 'permission-denied');
             return;
         }
 
         $idcuenta = (int) $this->requestValue('idcuenta', 0);
         $codsubcuenta = trim($this->requestValue('codsubcuenta', ''));
         $descripcion = trim($this->requestValue('descripcion', ''));
-        $codejercicio = trim($this->requestValue('codejercicio', ''));
 
-        // Validate required fields
         if ($idcuenta <= 0 || empty($codsubcuenta)) {
-            $this->response->setHttpCode(400);
-            $this->response->setContent(json_encode([
-                'ok' => false,
-                'message' => Tools::lang()->trans('account-code-required'),
-            ]));
+            $this->reject(400, 'account-code-required');
             return;
         }
 
-        // Load parent cuenta
-        $cuenta = new Cuenta();
-        if (false === $cuenta->load($idcuenta)) {
-            $this->response->setHttpCode(404);
-            $this->response->setContent(json_encode([
-                'ok' => false,
-                'message' => Tools::lang()->trans('parent-account-not-found'),
-            ]));
+        $cuentaInEjercicio = $this->targetAccount($idcuenta);
+        if (null === $cuentaInEjercicio) {
             return;
         }
-
-        // If codejercicio was provided, validate it exists
-        if (!empty($codejercicio)) {
-            $ejercicio = new Ejercicio();
-            if (false === $ejercicio->load($codejercicio)) {
-                $this->response->setHttpCode(400);
-                $this->response->setContent(json_encode([
-                    'ok' => false,
-                    'message' => Tools::lang()->trans('exercise-not-found'),
-                ]));
-                return;
-            }
-        }
-
-        // Determine which codejercicio to use after validation
-        // Priority: 1. Explicit parameter from request (validated above)
-        //           2. Parent cuenta's exercise (safe fallback when no document context)
-        // Note: Using parent cuenta's exercise is acceptable when:
-        // - Creating from EditAsiento context without document
-        // - Creating standalone subaccounts
-        // The original bug only occurs when creating from within a document (invoice/order)
-        // and the document's exercise should be passed via the request parameter
-        $targetCodejercicio = $codejercicio ?: $cuenta->codejercicio;
-
-        // Find the parent cuenta in the target ejercicio
-        $cuentaInEjercicio = new Cuenta();
-        // Find the account by its natural key (codcuenta + codejercicio).
-        if (
-            false === $cuentaInEjercicio->loadWhere([
-                new Where('codcuenta', $cuenta->codcuenta),
-                new Where('codejercicio', $targetCodejercicio),
-            ])
-        ) {
-            $this->response->setHttpCode(400);
-            $this->response->setContent(json_encode([
-                'ok' => false,
-                'message' => Tools::lang()->trans('parent-account-not-found-in-exercise'),
-            ]));
-            return;
-        }
+        $targetCodejercicio = $cuentaInEjercicio->codejercicio;
 
         // Check if subcuenta already exists in target exercise
         $existingSubcuenta = new Subcuenta();
@@ -901,11 +848,7 @@ class QuickCreateAction extends Controller
             new Where('codejercicio', $targetCodejercicio),
             ])
         ) {
-            $this->response->setHttpCode(400);
-            $this->response->setContent(json_encode([
-                'ok' => false,
-                'message' => Tools::lang()->trans('account-already-exists'),
-            ]));
+            $this->reject(400, 'account-already-exists');
             return;
         }
 
@@ -918,11 +861,7 @@ class QuickCreateAction extends Controller
         $subcuenta->idcuenta = $cuentaInEjercicio->idcuenta;
 
         if (false === $subcuenta->save()) {
-            $this->response->setHttpCode(500);
-            $this->response->setContent(json_encode([
-                'ok' => false,
-                'message' => Tools::lang()->trans('account-creation-error'),
-            ]));
+            $this->reject(500, 'account-creation-error');
             return;
         }
 

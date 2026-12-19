@@ -21,7 +21,9 @@ use FacturaScripts\Dinamic\Model\Fabricante;
 use FacturaScripts\Dinamic\Model\Familia;
 use FacturaScripts\Dinamic\Model\Impuesto;
 use FacturaScripts\Dinamic\Model\Producto;
+use FacturaScripts\Dinamic\Model\ProductoProveedor;
 use FacturaScripts\Dinamic\Model\Proveedor;
+use FacturaScripts\Dinamic\Model\Stock;
 use FacturaScripts\Dinamic\Model\Subcuenta;
 use FacturaScripts\Dinamic\Model\User;
 use FacturaScripts\Dinamic\Model\Variante;
@@ -77,8 +79,8 @@ final class QuickCreateFlowTest extends TestCase
                 new \FacturaScripts\Core\Controller\EditAsiento('EditAsiento'),
                 ] as $page
             ) {
-                $page->user = $this->getMockBuilder(User::class)->onlyMethods(['can'])->getMock();
-                $page->user->method('can')->willReturn(false, false, true, true);
+                $page->user = $this->createStub(User::class);
+                $page->user->method('can')->willReturn(false, false, true, true, true);
                 AssetManager::clear();
                 (new QuickCreateExtension())->createViews()->call($page);
                 self::assertSame([], AssetManager::getJs());
@@ -117,12 +119,7 @@ final class QuickCreateFlowTest extends TestCase
         $supplier->cifnif = substr(uniqid(), -9);
         self::assertTrue($supplier->save(), json_encode(Tools::log()->read('', ['warning', 'error'])));
         $this->cleanup[] = $supplier;
-        $tax = new Impuesto();
-        $tax->codimpuesto = 'Q' . substr(uniqid(), -6);
-        $tax->descripcion = 'Quick coverage';
-        $tax->iva = 0;
-        self::assertTrue($tax->save());
-        $this->cleanup[] = $tax;
+        $tax = $this->tax();
         $reference = uniqid('QC-');
         $result = $this->call('create-product', [
             'referencia' => $reference, 'descripcion' => 'Created through API', 'precio' => '12.5',
@@ -162,12 +159,7 @@ final class QuickCreateFlowTest extends TestCase
     {
         $warehouses = Almacen::all();
         self::assertNotEmpty($warehouses);
-        $tax = new Impuesto();
-        $tax->codimpuesto = 'Q' . substr(uniqid(), -6);
-        $tax->descripcion = 'Stock fixture tax';
-        $tax->iva = 0;
-        self::assertTrue($tax->save());
-        $this->cleanup[] = $tax;
+        $tax = $this->tax();
         foreach ([0, 5] as $cost) {
             $result = $this->call('create-product', [
                 'referencia' => uniqid('QCS-'), 'descripcion' => 'Stock fixture', 'precio' => '15',
@@ -180,6 +172,86 @@ final class QuickCreateFlowTest extends TestCase
             $variant = Variante::find($result['data']['idvariante']);
             self::assertEquals(15, $variant->precio);
             self::assertEquals($cost, $variant->coste);
+            $stock = Stock::findWhere([Where::eq('referencia', $variant->referencia)]);
+            self::assertSame($warehouses[0]->codalmacen, $stock->codalmacen);
+            self::assertEquals(3, $stock->cantidad);
+        }
+    }
+
+    public function testReadAccessDoesNotAllowCreation(): void
+    {
+        foreach (['create-product', 'create-account', 'create-subcuenta'] as $action) {
+            self::assertFalse($this->call($action, [], 403, 'access')['ok']);
+        }
+    }
+
+    public function testInvalidOptionsDoNotLeaveAProduct(): void
+    {
+        $cases = [
+            ['stock' => '3'],
+            ['stock' => '3', 'codalmacen' => 'missing'],
+            ['codproveedor' => 'missing', 'preciocompra' => '10'],
+        ];
+        foreach ($cases as $options) {
+            $ref = uniqid('QC-');
+            $result = $this->call('create-product', ['referencia' => $ref] + $options, 400);
+            self::assertFalse($result['ok']);
+            self::assertSame(0, Producto::count([Where::eq('referencia', $ref)]));
+        }
+    }
+
+    public function testInvalidBarcodeRollsBackProductAndAutoCreatedVariant(): void
+    {
+        $ref = uniqid('QC-');
+        $result = $this->call('create-product', [
+            'referencia' => $ref, 'descripcion' => 'Invalid barcode',
+            'codimpuesto' => $this->tax()->codimpuesto, 'codbarras' => str_repeat('1', 21),
+        ], 500);
+        self::assertFalse($result['ok']);
+        self::assertSame(0, Producto::count([Where::eq('referencia', $ref)]));
+        self::assertSame(0, Variante::count([Where::eq('referencia', $ref)]));
+    }
+
+    public function testRefusedStockRollsBackProductVariantAndSupplier(): void
+    {
+        $ref = uniqid('QC-');
+        $supplier = new Proveedor();
+        $supplier->nombre = 'Quick rollback';
+        $supplier->cifnif = substr(uniqid(), -9);
+        self::assertTrue($supplier->save());
+        $this->cleanup[] = $supplier;
+
+        // A stock extension rejects only this fixture, after the other inserts.
+        $guard = new class ($ref) {
+            public bool $sawSupplier = false;
+
+            public function __construct(public string $reference)
+            {
+            }
+
+            public function saveBefore(): \Closure
+            {
+                $guard = $this;
+                return function () use ($guard): bool {
+                    if ($this->referencia !== $guard->reference) {
+                        return true;
+                    }
+                    $guard->sawSupplier = 1 === ProductoProveedor::count([Where::eq('referencia', $this->referencia)]);
+                    return false;
+                };
+            }
+        };
+        Stock::addExtension($guard);
+        $result = $this->call('create-product', [
+            'referencia' => $ref, 'descripcion' => 'Rollback', 'precio' => '6',
+            'codimpuesto' => $this->tax()->codimpuesto,
+            'stock' => '2', 'codalmacen' => Almacen::all()[0]->codalmacen,
+            'codproveedor' => $supplier->codproveedor, 'preciocompra' => '4',
+        ], 500);
+        self::assertFalse($result['ok']);
+        self::assertTrue($guard->sawSupplier, 'The supplier link must exist when stock is refused');
+        foreach ([Producto::class, Variante::class, ProductoProveedor::class, Stock::class] as $class) {
+            self::assertSame(0, $class::count([Where::eq('referencia', $ref)]), $class);
         }
     }
 
@@ -222,6 +294,64 @@ final class QuickCreateFlowTest extends TestCase
         self::assertSame($exercise->codejercicio, $this->call('get-exercise-info')['data']['codejercicio']);
     }
 
+    public function testAccountSearchSuggestionsAndCreationUseTheDocumentYear(): void
+    {
+        [$source, $parent] = $this->account();
+        $year = 2090;
+        while (Ejercicio::count([Where::eq('codejercicio', (string)$year)])) {
+            $year++;
+        }
+        $target = new Ejercicio();
+        $target->idempresa = $source->idempresa;
+        $target->codejercicio = (string)$year;
+        $target->nombre = 'QuickCreate ' . $year;
+        $target->fechainicio = '01-01-' . $year;
+        $target->fechafin = '31-12-' . $year;
+        $target->longsubcuenta = 8;
+        self::assertTrue($target->save());
+        $this->cleanup[] = $target;
+
+        $params = ['codejercicio' => $target->codejercicio, 'idcuenta' => (string)$parent->idcuenta];
+        self::assertFalse($this->call('get-next-subcuenta-code', $params, 400)['ok']);
+        $account = new Cuenta();
+        $account->codejercicio = $target->codejercicio;
+        $account->codcuenta = $parent->codcuenta;
+        $account->descripcion = 'Document year';
+        self::assertTrue($account->save());
+        $this->cleanup[] = $account;
+
+        $info = $this->call('get-exercise-info', $params);
+        self::assertSame($target->codejercicio, $info['data']['codejercicio']);
+        self::assertSame(8, (int)$info['data']['longsubcuenta']);
+        $accounts = $this->call('search-cuentas', $params + ['query' => $parent->codcuenta]);
+        self::assertSame((int)$account->idcuenta, (int)$accounts['data'][0]['idcuenta']);
+        $next = $this->call('get-next-subcuenta-code', $params)['data'];
+        self::assertSame($target->codejercicio, $next['codejercicio']);
+        self::assertSame($account->codcuenta . '00001', $next['codsubcuenta']);
+        $created = $this->call('create-subcuenta', $params + ['codsubcuenta' => $next['codsubcuenta']]);
+        $sub = Subcuenta::find($created['data']['idsubcuenta']);
+        $this->cleanup[] = $sub;
+        self::assertSame($target->codejercicio, $sub->codejercicio);
+        self::assertEquals($account->idcuenta, $sub->idcuenta);
+        $search = $this->call('search-subcuenta', $params + ['query' => $parent->codcuenta]);
+        self::assertSame($target->codejercicio, $search['codejercicio']);
+        self::assertNotEmpty($search['data']);
+
+        $target->estado = Ejercicio::EXERCISE_STATUS_CLOSED;
+        self::assertTrue($target->save());
+        try {
+            self::assertSame([], $this->call('search-cuentas', $params)['data']);
+            self::assertSame([], $this->call('search-subcuenta', $params + ['query' => '777'])['data']);
+            self::assertFalse($this->call('get-exercise-info', $params, 404)['ok']);
+            self::assertFalse($this->call('get-next-subcuenta-code', $params, 400)['ok']);
+            self::assertFalse($this->call('create-subcuenta', $params + ['codsubcuenta' => '99900003'], 400)['ok']);
+            self::assertFalse($this->call('create-account', $params + ['codsubcuenta' => '99900004'], 400)['ok']);
+        } finally {
+            $target->estado = Ejercicio::EXERCISE_STATUS_OPEN;
+            self::assertTrue($target->save());
+        }
+    }
+
     public function testInvalidAccountRequestsDoNotCreateRecords(): void
     {
         [$exercise, $account] = $this->account();
@@ -249,6 +379,17 @@ final class QuickCreateFlowTest extends TestCase
         }
     }
 
+    private function tax(): Impuesto
+    {
+        $tax = new Impuesto();
+        $tax->codimpuesto = 'Q' . substr(uniqid(), -6);
+        $tax->descripcion = 'Quick coverage';
+        $tax->iva = 0;
+        self::assertTrue($tax->save());
+        $this->cleanup[] = $tax;
+        return $tax;
+    }
+
     private function account(): array
     {
         $exercise = new Ejercicio();
@@ -268,10 +409,12 @@ final class QuickCreateFlowTest extends TestCase
         return [$exercise, $account];
     }
 
-    private function call(string $action, array $data = [], int $status = 200, bool $allowed = true): array
+    private function call(string $action, array $data = [], int $status = 200, bool|string $allowed = true): array
     {
-        $user = $this->getMockBuilder(User::class)->onlyMethods(['can'])->getMock();
-        $user->method('can')->willReturn($allowed);
+        $user = $this->createStub(User::class);
+        $user->method('can')->willReturnCallback(
+            static fn ($page, $permission = 'access') => true === $allowed || $allowed === $permission
+        );
         $user->nick = 'quick-test';
         $controller = new QuickCreateAction('QuickCreateAction');
         $controller->request = new Request(['request' => ['action' => $action] + $data]);

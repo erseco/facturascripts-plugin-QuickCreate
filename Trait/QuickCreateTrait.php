@@ -34,8 +34,8 @@ trait QuickCreateTrait
     {
         return function () {
             try {
-                $canEditProduct = $this->user->can('EditProducto');
-                $canEditAccount = $this->user->can('EditCuenta');
+                $canEditProduct = $this->user->can('EditProducto', 'update');
+                $canEditAccount = $this->user->can('EditSubcuenta', 'update') && $this->user->can('EditCuenta');
 
                 // Determine what type of quick create to enable based on controller type
                 $enableProduct = false;

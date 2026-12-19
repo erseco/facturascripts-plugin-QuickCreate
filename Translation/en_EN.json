@@ -1,4 +1,6 @@
 {
+    "quick-create-invalid-stock": "To enter stock, select an active warehouse and a product with stock tracking.",
+    "quick-create-invalid-supplier": "The selected supplier is unavailable. Refresh the list.",
     "account-already-exists": "Account already exists",
     "barcode": "Barcode",
     "accounting-section": "Accounting (optional)",

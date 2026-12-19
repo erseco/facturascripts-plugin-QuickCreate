@@ -43,6 +43,26 @@ El plugin calcula automáticamente el siguiente código disponible dentro de la 
 - **Código automático**: Las subcuentas se crean con el siguiente código disponible
 - **Integración total**: Funciona en todos los documentos de compra y venta, y en asientos contables
 
+## Permisos, almacenes y ejercicios
+
+El rol debe tener acceso a `QuickCreateAction`. Para crear un producto necesita
+permiso de actualización en `EditProducto`. Para crear subcuentas necesita
+acceso a `EditCuenta` y permiso de actualización en `EditSubcuenta`. La búsqueda
+de subcuentas exige acceso a `EditSubcuenta`.
+
+Elige un almacén activo para registrar existencias. Si falla el guardado de
+la variante, el precio de proveedor o el stock, se revierte el alta completa.
+Las búsquedas y sugerencias contables utilizan el ejercicio abierto del
+documento, si está indicado. No se crean ejercicios al consultar opciones.
+
+QuickCreate funciona de forma independiente. Con MultiCompany activo,
+los almacenes y ejercicios pertenecen a la empresa seleccionada. Si el
+documento no indica un ejercicio, se busca el de la fecha actual en esa
+empresa. Los proveedores proceden del selector nativo. Con el catálogo
+de MultiCompany 1.0, se ofrecen los asociados y los nuevos productos se
+vinculan a la empresa activa sin duplicar la ficha. Si cambias de empresa
+en otra pestaña, vuelve a abrir el documento antes de guardar el alta.
+
 ## Instalación
 
 1. Descarga el ZIP desde [Releases](../../releases/latest)
