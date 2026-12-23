@@ -1,11 +1,10 @@
 # QuickCreate para FacturaScripts
 
-[![codecov](https://codecov.io/gh/erseco/facturascripts-plugin-QuickCreate/branch/main/graph/badge.svg)](https://codecov.io/gh/erseco/facturascripts-plugin-QuickCreate)
-
-<a href="https://erseco.github.io/facturascripts-playground/?blueprint=https%3A%2F%2Fraw.githubusercontent.com%2Ferseco%2Ffacturascripts-plugin-QuickCreate%2Frefs%2Fheads%2Fmain%2Fblueprint.json">
-  <img src="https://raw.githubusercontent.com/erseco/facturascripts-playground/main/ogimage.png" alt="Try QuickCreate in your browser" width="220">
-</a><br>
-<small><a href="https://erseco.github.io/facturascripts-playground/?blueprint=https%3A%2F%2Fraw.githubusercontent.com%2Ferseco%2Ffacturascripts-plugin-QuickCreate%2Frefs%2Fheads%2Fmain%2Fblueprint.json">Try in your browser</a></small>
+[![Probar en Playground](https://img.shields.io/badge/Playground-Probar%20ahora-007bff)](https://erseco.github.io/facturascripts-playground/?blueprint=https%3A%2F%2Fraw.githubusercontent.com%2Ferseco%2Ffacturascripts-plugin-QuickCreate%2Frefs%2Fheads%2Fmain%2Fblueprint.json)
+[![Versión](https://img.shields.io/github/v/release/erseco/facturascripts-plugin-QuickCreate?label=versi%C3%B3n)](https://github.com/erseco/facturascripts-plugin-QuickCreate/releases/latest)
+[![CI](https://github.com/erseco/facturascripts-plugin-QuickCreate/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/erseco/facturascripts-plugin-QuickCreate/actions/workflows/ci.yml)
+[![Cobertura](https://codecov.io/gh/erseco/facturascripts-plugin-QuickCreate/branch/main/graph/badge.svg)](https://codecov.io/gh/erseco/facturascripts-plugin-QuickCreate)
+[![FacturaScripts mínimo](https://img.shields.io/badge/dynamic/regex?url=https%3A%2F%2Fraw.githubusercontent.com%2Ferseco%2Ffacturascripts-plugin-QuickCreate%2Fmain%2Ffacturascripts.ini&search=min_version%5Cs*%3D%5Cs*(%5B%5Cd.%5D%2B)&replace=%E2%89%A5%20%241&label=FacturaScripts&color=007bff)](https://facturascripts.com)
 
 Plugin que permite crear productos y subcuentas contables de forma rápida sin salir del documento que estás editando.
 
@@ -14,13 +13,13 @@ Plugin que permite crear productos y subcuentas contables de forma rápida sin s
 Cuando escribes en el campo de producto en presupuestos, pedidos, albaranes o facturas y no existe, aparece la opción de crearlo directamente desde el desplegable.
 
 <p align="center">
-  <img src=".github/screenshot_1.png" alt="Opción crear producto en desplegable" width="300">
+  <img src=".github/screenshot-product-option.png" alt="Opción crear producto en desplegable" width="700">
 </p>
 
 Al seleccionar la opción se abre un modal donde puedes completar los datos del nuevo producto: referencia, precio, descripción, familia, fabricante, impuesto y cuentas contables.
 
 <p align="center">
-  <img src=".github/screenshot_2.png" alt="Modal crear producto" width="500">
+  <img src=".github/screenshot.png" alt="Modal crear producto" width="700">
 </p>
 
 ## Creación rápida de subcuentas
@@ -28,13 +27,13 @@ Al seleccionar la opción se abre un modal donde puedes completar los datos del 
 En los asientos contables y en los campos de cuenta de productos, cuando buscas una subcuenta que no existe, puedes crearla directamente.
 
 <p align="center">
-  <img src=".github/screenshot_3.png" alt="Opción crear subcuenta en desplegable" width="300">
+  <img src=".github/screenshot-account-option.png" alt="Opción crear subcuenta en desplegable" width="700">
 </p>
 
 El plugin calcula automáticamente el siguiente código disponible dentro de la cuenta padre seleccionada.
 
 <p align="center">
-  <img src=".github/screenshot_4.png" alt="Modal crear subcuenta" width="500">
+  <img src=".github/screenshot-account.png" alt="Modal crear subcuenta" width="700">
 </p>
 
 ## Características

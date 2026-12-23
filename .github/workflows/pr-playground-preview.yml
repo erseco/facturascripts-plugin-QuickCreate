@@ -31,7 +31,7 @@ jobs:
           script: |
             const fs = require('node:fs');
             const marker = '<!-- facturascripts-playground-preview -->';
-            const imageUrl = 'https://raw.githubusercontent.com/erseco/facturascripts-playground/main/ogimage.png';
+            const imageUrl = 'https://raw.githubusercontent.com/erseco/facturascripts-playground/main/assets/playground-preview-button.svg';
             const { owner, repo } = context.repo;
             const pullRequest = context.payload.pull_request;
 
@@ -79,9 +79,8 @@ jobs:
               '## FacturaScripts Playground Preview',
               '',
               `<a href="${previewUrl}">`,
-              `  <img src="${imageUrl}" alt="Open this PR in FacturaScripts Playground" width="220">`,
-              '</a><br>',
-              `<small><a href="${previewUrl}">Try this PR in your browser</a></small>`,
+              `  <img src="${imageUrl}" alt="Open this PR in FacturaScripts Playground" width="224">`,
+              '</a>',
               '',
               'This preview loads the plugin directly from the PR branch ZIP in FacturaScripts Playground.',
             ].join('\n');
