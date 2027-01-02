@@ -13,6 +13,7 @@
 
 # Documentation and examples
 /blueprint.json         export-ignore
+/AGENTS.md              export-ignore
 /CLAUDE.md              export-ignore
 /examples/              export-ignore
 /QUICKSTART.md          export-ignore
